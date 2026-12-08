@@ -46,6 +46,7 @@ from a Koinos wallet. It ships in small, self-contained milestones.
 ## 8. Polish
 
 - ✅ Favorite trading pairs saved per Kondor wallet in Netlify Database, with message-signature verification, star controls in Markets and the terminal, and a watchlist filter.
+- ✅ Whale tracking on RLE pairs: whale buy/sell markers on the chart (toggleable, filter to one wallet), a categorised Whale log under the swap panel (buys, sells, big swaps, pinned, and a wallets view with net flow, volume and live RLE holdings), and toasts when a whale swaps. Pinned wallets live in `src/data/whales.ts`.
 - Token pages, chart drawing tools, mobile trade layout.
 
 ## 9. Charting workspace (in progress)

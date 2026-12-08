@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   IChartApi,
   ISeriesApi,
+  ISeriesMarkersPluginApi,
   PriceFormat,
   SeriesType,
+  Time,
   UTCTimestamp,
 } from 'lightweight-charts'
 
@@ -17,6 +19,16 @@ import { cn } from '@/lib/utils'
 const GRID = 'rgba(20, 110, 120, 0.09)'
 const TEXT = '#5b6f78'
 const LEVEL = 'rgba(91, 111, 120, 0.45)'
+
+/** A labelled arrow pinned to a candle, e.g. a whale swap. */
+export type ChartMarker = {
+  /** Candle open time, in seconds. */
+  time: number
+  position: 'aboveBar' | 'belowBar'
+  shape: 'arrowUp' | 'arrowDown' | 'circle'
+  color: string
+  text?: string
+}
 
 type Ohlc = Pick<Candle, 'open' | 'high' | 'low' | 'close' | 'volume'>
 type Lib = typeof import('lightweight-charts')
@@ -72,9 +84,12 @@ export function CandleChart({
   viewKey,
   loading,
   emptyText = 'No recent swaps in this pool yet.',
+  markers,
   className,
 }: {
   model: ChartModel
+  /** Markers drawn on the main candle series. */
+  markers?: ChartMarker[]
   /** Changes when the pair, timeframe or comparison set changes, to reset the visible range. */
   viewKey: string
   loading?: boolean
@@ -86,6 +101,7 @@ export function CandleChart({
   const chart = useRef<IChartApi | null>(null)
   const candleSeries = useRef<ISeriesApi<'Candlestick'> | null>(null)
   const volumeSeries = useRef<ISeriesApi<'Histogram'> | null>(null)
+  const markerPlugin = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
   const extras = useRef(new Map<string, ISeriesApi<SeriesType>>())
   const structure = useRef('')
   const fitted = useRef<string | null>(null)
@@ -169,6 +185,7 @@ export function CandleChart({
 
       lib.current = l
       chart.current = c
+      markerPlugin.current = l.createSeriesMarkers(cs, [])
       candleSeries.current = cs
       volumeSeries.current = vs
       setReady(true)
@@ -180,6 +197,7 @@ export function CandleChart({
       observer.disconnect()
       chart.current?.remove()
       chart.current = null
+      markerPlugin.current = null
       series.clear()
     }
   }, [])
@@ -278,6 +296,18 @@ export function CandleChart({
     }
     setLayoutTick((t) => t + 1)
   }, [ready, model, viewKey])
+
+  // Markers only land on candles that exist, so drop any without one.
+  useEffect(() => {
+    const plugin = markerPlugin.current
+    if (!ready || !plugin) return
+    const times = new Set(model.main?.candles.map((k) => k.time) ?? [])
+    plugin.setMarkers(
+      (markers ?? [])
+        .filter((m) => times.has(m.time))
+        .map((m) => ({ ...m, time: m.time as UTCTimestamp })),
+    )
+  }, [ready, model, markers])
 
   // Where each indicator pane starts (for its label) and where the volume
   // profile bars sit. Measured from the chart after it lays out.

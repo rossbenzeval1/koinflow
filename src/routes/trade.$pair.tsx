@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { FavoriteButton } from '@/components/dex/favorite-button'
 import { CandleChart } from '@/components/dex/candle-chart'
+import type { ChartMarker } from '@/components/dex/candle-chart'
 import {
   CompareModeSwitch,
   ComparePicker,
@@ -15,6 +16,8 @@ import { OrderBook } from '@/components/dex/order-book'
 import { SiteHeader } from '@/components/dex/site-header'
 import { SwapPanel } from '@/components/dex/swap-panel'
 import { TradeTape } from '@/components/dex/trade-tape'
+import { TraderTierIcon } from '@/components/dex/trader-tier-icon'
+import { WhaleLog } from '@/components/dex/whale-tracker'
 import { PairIcon } from '@/components/dex/token-icon'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -32,6 +35,8 @@ import {
 } from '@/lib/dex'
 import type { Market, Pool, TimeframeId, Trade } from '@/lib/dex'
 import {
+  DOWN,
+  UP,
   buildChartModel,
   invertCandles,
   sourceOptions,
@@ -43,6 +48,13 @@ import { useChartSettings } from '@/lib/use-chart-settings'
 import { useMarket } from '@/lib/use-market'
 import { cn } from '@/lib/utils'
 import { useWallet } from '@/lib/wallet'
+import {
+  RLE_ADDRESS,
+  findWhales,
+  tracksWhales,
+  whaleMarkers,
+} from '@/lib/whales'
+import { toast } from 'sonner'
 
 export const Route = createFileRoute('/trade/$pair')({
   loader: async ({ params, parentMatchPromise }) => {
@@ -199,6 +211,60 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
   const ratioMode = comparing && chartSettings.mode === 'ratio'
   const compareLoading = compareSeries.some((c) => !c.loaded)
 
+  // Whale tracking (RLE pairs only): who the whales are, their swaps as
+  // chart markers, and a toast when one trades while the page is open.
+  const whaleTracking = tracksWhales(base, quote)
+  const rle = base.address === RLE_ADDRESS ? base : quote
+  const [showWhales, setShowWhales] = useState(true)
+  const [focusWhale, setFocusWhale] = useState<string | null>(null)
+  const whales = useMemo(
+    () =>
+      whaleTracking && trades ? findWhales(trades, pool, base, quote) : [],
+    [whaleTracking, trades, pool, base, quote],
+  )
+  const whaleSet = useMemo(
+    () => new Set(whales.map((w) => w.account)),
+    [whales],
+  )
+  const markers = useMemo<ChartMarker[]>(() => {
+    if (!whaleTracking || !showWhales || ratioMode || !trades) return []
+    const who = focusWhale ? new Set([focusWhale]) : whaleSet
+    return whaleMarkers(trades, who, timeframe).map((m) => {
+      const buy = m.side === 'buy'
+      return {
+        time: m.time,
+        position: buy ? 'belowBar' : 'aboveBar',
+        shape: buy ? 'arrowUp' : 'arrowDown',
+        color: buy ? UP : DOWN,
+        text: `🐋 ${buy ? 'B' : 'S'} ${formatAmount(m.amount)}`,
+      }
+    })
+  }, [
+    whaleTracking,
+    showWhales,
+    ratioMode,
+    trades,
+    focusWhale,
+    whaleSet,
+    timeframe,
+  ])
+  const seenTrades = useRef<Set<string> | null>(null)
+  useEffect(() => {
+    if (!whaleTracking || !trades) return
+    const seen = seenTrades.current
+    seenTrades.current = new Set(trades.map((t) => t.id))
+    if (!seen) return
+    for (const t of trades) {
+      if (seen.has(t.id) || !whaleSet.has(t.account)) continue
+      toast(
+        `🐋 Whale ${t.side === 'buy' ? 'bought' : 'sold'} ${formatAmount(t.amount)} ${base.symbol}`,
+        {
+          description: `${shortAddress(t.account)} at ${formatPrice(t.price)} ${quote.symbol}`,
+        },
+      )
+    }
+  }, [whaleTracking, trades, whaleSet, base.symbol, quote.symbol])
+
   const last = trades?.[0]
   const dir = last ? (last.side === 'buy' ? 1 : -1) : 0
 
@@ -305,6 +371,31 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
               update={updateChart}
               sources={sources}
             />
+            {whaleTracking && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowWhales((v) => !v)}
+                aria-pressed={showWhales}
+                title={
+                  showWhales
+                    ? 'Hide whale swaps on the chart'
+                    : 'Show whale swaps on the chart'
+                }
+                className={cn(
+                  'h-7 gap-1.5 px-2 text-xs text-muted-foreground',
+                  showWhales && 'bg-secondary text-foreground',
+                )}
+              >
+                <TraderTierIcon tier="whale" />
+                Whales
+                {focusWhale && showWhales && (
+                  <span className="num text-muted-foreground">
+                    · {shortAddress(focusWhale)}
+                  </span>
+                )}
+              </Button>
+            )}
             <span className="ml-auto hidden text-[11px] text-muted-foreground xl:block">
               {error
                 ? 'Could not reach the Koinos node, retrying…'
@@ -329,6 +420,7 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
           )}
           <CandleChart
             model={chartModel}
+            markers={markers}
             viewKey={`${pool.id}:${timeframe}:${chartSettings.mode}:${compares.map((c) => c.pool).join(',')}`}
             loading={trades === null || (ratioMode && compareLoading)}
             emptyText={
@@ -360,15 +452,33 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
         </section>
 
         {/* Swap */}
-        <section className="bg-background lg:row-span-2">
+        <section className="flex flex-col bg-background lg:row-span-2">
           <PanelTitle>Swap</PanelTitle>
-          <SwapPanel
-            pool={pool}
-            base={base}
-            quote={quote}
-            price={price}
-            onSwapped={reload}
-          />
+          <div>
+            <SwapPanel
+              pool={pool}
+              base={base}
+              quote={quote}
+              price={price}
+              onSwapped={reload}
+            />
+          </div>
+          {whaleTracking && (
+            <WhaleLog
+              className="lg:h-0 lg:min-h-[300px] lg:flex-1"
+              trades={trades}
+              whales={whales}
+              base={base}
+              quote={quote}
+              tracked={rle}
+              now={now}
+              selected={focusWhale}
+              onSelect={(a) => {
+                setFocusWhale(a)
+                if (a) setShowWhales(true)
+              }}
+            />
+          )}
         </section>
 
         {/* Bottom tabs */}
