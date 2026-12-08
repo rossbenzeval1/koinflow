@@ -1,7 +1,7 @@
 src/data/whales.js
 export const WHALES = {
   RLE: [
-    "PUT_WHALE_ADDRESS_HERE",
+    "1Ee4FLRyLWEhmhGZzwiRe82yXtJmq5J7yJ",
     "PUT_ANOTHER_IF_YOU_HAVE_ONE"
   ],
   KOIN: [
