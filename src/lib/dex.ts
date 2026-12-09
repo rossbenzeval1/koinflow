@@ -212,22 +212,102 @@ export function getDepth(p: Pool, mid: number, levels = 12) {
 
 export const DAY_MS = 86_400_000
 
-/**
- * Price change (%) over the last 24h, measured from the mid after the last swap
- * before the window. Null when the history doesn't reach back that far.
- */
-export function dayChange(trades: Trade[], price: number, now: number) {
-  const since = now - DAY_MS
-  const open = trades.find((t) => t.time < since)?.mid
-  if (!open) return null
-  return {
-    change: ((price - open) / open) * 100,
-    swaps: trades.filter((t) => t.time >= since).length,
-  }
-}
-
 export type Mover = {
   pool: string
   change: number
   swaps: number
+}
+
+/** Rolling windows shown on the Markets table. */
+export const WINDOWS = [
+  { id: '5m', label: '5M', ms: 5 * 60_000 },
+  { id: '1h', label: '1H', ms: 3_600_000 },
+  { id: '6h', label: '6H', ms: 6 * 3_600_000 },
+  { id: '24h', label: '24H', ms: DAY_MS },
+] as const
+
+export type WindowId = (typeof WINDOWS)[number]['id']
+
+export type WindowStat = {
+  /** USD value of base traded in the window. */
+  volumeUsd: number
+  buys: number
+  sells: number
+  /** Price change (%) over the window, or null when the history doesn't reach its start. */
+  change: number | null
+  /**
+   * The loaded history starts inside the window, so volume and swap counts
+   * are lower bounds.
+   */
+  partial: boolean
+}
+
+export type PoolStats = {
+  pool: string
+  windows: Record<WindowId, WindowStat>
+}
+
+/**
+ * Rolling-window volume, swap counts and price change from a pool's recent
+ * swaps (any order). `complete` means `trades` is the pool's full swap history,
+ * so a window older than the first swap still has a known opening price.
+ */
+export function windowStats(
+  trades: Trade[],
+  price: number,
+  baseUsd: number,
+  now: number,
+  complete: boolean,
+): Record<WindowId, WindowStat> {
+  const sorted = [...trades].sort((a, b) => a.time - b.time)
+  const oldest = sorted[0]?.time ?? now
+  const out = {} as Record<WindowId, WindowStat>
+  for (const w of WINDOWS) {
+    const since = now - w.ms
+    let volume = 0
+    let buys = 0
+    let sells = 0
+    let open: number | undefined
+    let first: Trade | undefined
+    for (const t of sorted) {
+      if (t.time < since) {
+        open = t.mid
+        continue
+      }
+      first ??= t
+      volume += t.amount
+      if (t.side === 'buy') buys++
+      else sells++
+    }
+    const covered = complete || oldest < since
+    if (open === undefined) {
+      // No swap before the window: either nothing traded (price unchanged),
+      // the pool is younger than the window, or history is too short.
+      open = !first ? price : complete ? first.price : undefined
+    }
+    out[w.id] = {
+      volumeUsd: volume * baseUsd,
+      buys,
+      sells,
+      change:
+        open && covered
+          ? ((price - open) / open) * 100
+          : buys + sells === 0
+            ? 0
+            : null,
+      partial: !covered,
+    }
+  }
+  return out
+}
+
+/** 24h price change of pools that traded in the last day, best first. */
+export function moversFrom(stats: PoolStats[]): Mover[] {
+  return stats
+    .flatMap(({ pool, windows: { '24h': d } }) =>
+      d.change !== null && d.buys + d.sells > 0 && Number.isFinite(d.change)
+        ? [{ pool, change: d.change, swaps: d.buys + d.sells }]
+        : [],
+    )
+    .sort((a, b) => b.change - a.change)
 }

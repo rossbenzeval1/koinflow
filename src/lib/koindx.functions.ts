@@ -8,8 +8,8 @@ import {
   getTxTimes,
 } from '@/lib/chain-history'
 import type { HistoryEntry } from '@/lib/chain-history'
-import { FEE_BPS, dayChange, findPool, poolPrice } from '@/lib/dex'
-import type { Market, Mover, Pool, Token, Trade } from '@/lib/dex'
+import { FEE_BPS, findPool, poolPrice, windowStats } from '@/lib/dex'
+import type { Market, Pool, PoolStats, Token, Trade } from '@/lib/dex'
 
 const KOINDX_API = 'https://api.koindx.com'
 const TOKEN_LIST =
@@ -300,6 +300,8 @@ type PoolHistory = {
   at: number
   entries: Map<string, HistoryEntry>
   times: Map<string, number>
+  /** Every history entry of the pool is loaded (it's young or quiet enough). */
+  complete: boolean
 }
 const historyCache = new Map<string, Promise<PoolHistory>>()
 const HISTORY_TTL = 10_000
@@ -310,10 +312,11 @@ async function withTimes(entries: HistoryEntry[], times: Map<string, number>) {
   const missing = entries
     .map((e) => e.trx?.transaction.id)
     .filter((id): id is string => !!id && !times.has(id))
-  for (let i = 0; i < missing.length; i += PAGE) {
-    const t = await getTxTimes(missing.slice(i, i + PAGE))
+  const batches = []
+  for (let i = 0; i < missing.length; i += PAGE)
+    batches.push(getTxTimes(missing.slice(i, i + PAGE)))
+  for (const t of await Promise.all(batches))
     t.forEach((v, k) => times.set(k, v))
-  }
 }
 
 async function loadHistory(
@@ -324,10 +327,15 @@ async function loadHistory(
   const times = new Map(prev?.times)
   const latest = await getHistory(poolId, prev ? 50 : PAGE)
   const fresh = latest.filter((e) => e.seq_num && !entries.has(e.seq_num))
+  let complete = prev ? prev.complete : latest.length < PAGE
   // On first load, page back once more so longer timeframes have some history.
   if (!prev && latest.length === PAGE) {
     const last = Number(latest[latest.length - 1].seq_num)
-    if (last > 0) fresh.push(...(await getHistory(poolId, PAGE, last - 1)))
+    if (last > 0) {
+      const older = await getHistory(poolId, PAGE, last - 1)
+      fresh.push(...older)
+      complete = older.length < PAGE
+    } else complete = true
   }
   await withTimes(fresh, times)
   for (const e of fresh) if (e.seq_num) entries.set(e.seq_num, e)
@@ -338,14 +346,16 @@ async function loadHistory(
     at: Date.now(),
     entries: new Map(keep.map((k) => [k, entries.get(k)!])),
     times,
+    complete: complete && keep.length === entries.size,
   }
 }
 
-async function cachedHistory(poolId: string) {
+/** `maxAge` lets background scans reuse slightly older history than the trade tape. */
+async function cachedHistory(poolId: string, maxAge = HISTORY_TTL) {
   const cached = historyCache.get(poolId)
   if (cached) {
     const h = await cached.catch(() => undefined)
-    if (h && Date.now() - h.at < HISTORY_TTL) return h
+    if (h && Date.now() - h.at < maxAge) return h
     const next = loadHistory(poolId, h)
     historyCache.set(poolId, next)
     return next.catch((e) => {
@@ -373,63 +383,90 @@ export const getPoolTrades = createServerFn({ method: 'GET' })
   })
 
 /**
- * Movers are scanned across the deepest and the most traded pools, to bound
- * chain reads without missing busy small-cap pairs. Dust pools are skipped
- * since a single swap swings their price wildly.
+ * Rolling-window stats are computed for every pool with real liquidity. Dust
+ * pools are skipped since a single swap swings their price wildly. The scan is
+ * bounded by a deadline so a slow node never stalls the Markets page; reads
+ * still running carry on warming the history cache, and the pools they cover
+ * are filled in by the next refresh.
  */
-const MOVER_POOLS = 30
-const MOVER_MIN_TVL = 1
-const MOVER_CONCURRENCY = 12
-const MOVERS_TTL = 60_000
-let moversCache: { at: number; data: Promise<Mover[]> } | null = null
+const STATS_MIN_TVL = 1
+const STATS_CONCURRENCY = 16
+const STATS_DEADLINE = 8_000
+const STATS_TTL = 60_000
+/** A scan cut short by the deadline is retried sooner. */
+const STATS_PARTIAL_TTL = 10_000
 
-async function loadMovers(): Promise<Mover[]> {
+type StatsSnapshot = {
+  pools: PoolStats[]
+  /** Pools whose history hadn't loaded by the deadline. */
+  pending: number
+}
+let statsCache: {
+  at: number
+  ttl: number
+  data: Promise<StatsSnapshot>
+} | null = null
+
+async function loadStats(): Promise<StatsSnapshot> {
   const market = await cachedMarket()
-  const active = market.pools.filter(
-    (p) => p.txCount > 0 && p.tvlUsd >= MOVER_MIN_TVL,
-  )
-  const busiest = [...active].sort((a, b) => b.txCount - a.txCount)
-  const candidates = [
-    ...new Set([
-      ...active.slice(0, MOVER_POOLS),
-      ...busiest.slice(0, MOVER_POOLS),
-    ]),
-  ]
-  const now = Date.now()
-  const out: Mover[] = []
+  // Busiest first, so the pools most likely to have traded load first.
+  const candidates = market.pools
+    .filter((p) => p.txCount > 0 && p.tvlUsd >= STATS_MIN_TVL)
+    .sort((a, b) => b.txCount - a.txCount)
+  const out: PoolStats[] = []
   let next = 0
   const worker = async () => {
     while (next < candidates.length) {
       const pool = candidates[next++]
       try {
-        const h = await cachedHistory(pool.id)
+        const h = await cachedHistory(pool.id, STATS_TTL)
         const trades = decodeTrades(
           [...h.entries.values()],
           pool,
           market.tokens,
           h.times,
         )
-        const day = dayChange(trades, poolPrice(pool), now)
-        // Pools without swaps in the window didn't move.
-        if (day && day.swaps > 0 && Number.isFinite(day.change))
-          out.push({ pool: pool.id, ...day })
+        const price = poolPrice(pool)
+        const baseUsd =
+          market.tokens[pool.base].usd || price * market.tokens[pool.quote].usd
+        out.push({
+          pool: pool.id,
+          windows: windowStats(trades, price, baseUsd, Date.now(), h.complete),
+        })
       } catch {
         // One unreadable pool shouldn't hide the rest.
       }
     }
   }
-  await Promise.all(Array.from({ length: MOVER_CONCURRENCY }, worker))
-  return out.sort((a, b) => b.change - a.change)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    Promise.all(Array.from({ length: STATS_CONCURRENCY }, worker)),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, STATS_DEADLINE)
+    }),
+  ])
+  clearTimeout(timer)
+  return { pools: [...out], pending: candidates.length - out.length }
 }
 
-/** 24h price change of the deepest and busiest pools that traded today, best first. */
-export const getMovers = createServerFn({ method: 'GET' }).handler(() => {
-  if (!moversCache || Date.now() - moversCache.at > MOVERS_TTL) {
-    const data = loadMovers()
-    moversCache = { at: Date.now(), data }
-    data.catch(() => {
-      if (moversCache?.data === data) moversCache = null
-    })
+function cachedStats() {
+  if (!statsCache || Date.now() - statsCache.at > statsCache.ttl) {
+    const data = loadStats()
+    const entry = { at: Date.now(), ttl: STATS_TTL, data }
+    statsCache = entry
+    data.then(
+      (s) => {
+        if (s.pending > 0) entry.ttl = STATS_PARTIAL_TTL
+      },
+      () => {
+        if (statsCache === entry) statsCache = null
+      },
+    )
   }
-  return moversCache.data
-})
+  return statsCache.data
+}
+
+/** 5m/1h/6h/24h volume, swaps and price change per pool, from on-chain swaps. */
+export const getPoolStats = createServerFn({ method: 'GET' }).handler(() =>
+  cachedStats(),
+)

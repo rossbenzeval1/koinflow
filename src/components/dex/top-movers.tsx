@@ -1,46 +1,28 @@
 import { Link } from '@tanstack/react-router'
 import { TrendingDown, TrendingUp } from 'lucide-react'
-import { useEffect, useState } from 'react'
 
 import { Change } from '@/components/dex/change'
 import { PairIcon } from '@/components/dex/token-icon'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { poolPrice } from '@/lib/dex'
+import { moversFrom, poolPrice } from '@/lib/dex'
 import type { Market, Mover } from '@/lib/dex'
 import { formatPrice } from '@/lib/format'
-import { getMovers } from '@/lib/koindx.functions'
+import type { PoolStatsState } from '@/lib/use-pool-stats'
 import { cn } from '@/lib/utils'
 
 const SHOW = 5
-const REFRESH_MS = 60_000
 
-/** Top gainers and losers over 24h, loaded after hydration since it's time-based. */
-export function TopMovers({ market }: { market: Market }) {
-  const [movers, setMovers] = useState<Mover[] | null>(null)
-  const [error, setError] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-
-  useEffect(() => {
-    let alive = true
-    const load = () =>
-      getMovers()
-        .then((m) => {
-          if (!alive) return
-          setMovers(m)
-          setError(false)
-        })
-        .catch(() => {
-          if (alive) setError(true)
-        })
-    void load()
-    const id = setInterval(load, REFRESH_MS)
-    return () => {
-      alive = false
-      clearInterval(id)
-    }
-  }, [attempt])
-
+/** Top gainers and losers over 24h, from the pool stats loaded after hydration. */
+export function TopMovers({
+  market,
+  stats,
+}: {
+  market: Market
+  stats: PoolStatsState
+}) {
+  const movers = stats.list && moversFrom(stats.list)
+  const error = stats.error
   const known = (movers ?? []).filter((m) =>
     market.pools.some((p) => p.id === m.pool),
   )
@@ -72,14 +54,7 @@ export function TopMovers({ market }: { market: Market }) {
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-5 text-sm text-muted-foreground"
         >
           Couldn’t load 24h price changes from the Koinos node.
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setError(false)
-              setAttempt((a) => a + 1)
-            }}
-          >
+          <Button size="sm" variant="outline" onClick={stats.retry}>
             Retry
           </Button>
         </div>
