@@ -6,7 +6,7 @@ from a Koinos wallet. It ships in small, self-contained milestones.
 
 ## 1. Product surface ✅
 
-- Branded Markets landing page with live Koinos block height (read from the koinosblocks.com node), top gainers/losers (24h change of the 30 deepest pools, from decoded swaps, cached 60 s), searchable/sortable markets table.
+- Branded Markets landing page with live Koinos block height (read from the koinosblocks.com node), top gainers/losers (24h change from decoded swaps), and a markets table with 5M/1H/6H/24H price change, window volume and buy/sell swap counts (`getPoolStats`, cached 60 s, scanned under an 8 s deadline). Every column is sortable (asc/desc, unknowns last); filters cover watchlist, quote token (KOIN/VHP/stables), minimum liquidity, verified-only and "traded in window", remembered in the browser. Windows longer than the loaded ~300 swaps show `≥` volumes and "—" changes until the swap indexer lands.
 - Trade terminal per pair: candlestick + volume chart (1m → 1M), AMM depth ladder, streaming trade tape, swap panel with constant-product quotes, price impact and slippage.
 - Pools page: TVL/volume/fee KPIs, fee-tier filter, reserves, APR and token directory.
 - All market data comes from `src/lib/fixtures.ts` and the preview price feed in `src/lib/use-live-market.ts`.

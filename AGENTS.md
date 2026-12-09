@@ -9,6 +9,8 @@ KoinFlow is a live trading DEX terminal for the Koinos blockchain: markets list,
 ### Domain code
 
 - `src/lib/koindx.functions.ts`: server functions `getMarket` (every KoinDX pair with liquidity plus its tokens, paged from the KoinDX API and enriched with the curated token list) and `getPoolTrades` (recent swaps decoded from chain history). Both have short per-instance caches.
+- `getPoolStats` (also in `koindx.functions.ts`): rolling 5m/1h/6h/24h volume, buys/sells and price change for every pool with ≥ $1 liquidity, from `windowStats` in `dex.ts` over cached pool history. Bounded by an 8 s deadline; unfinished reads keep warming the cache and `pending` tells the client to refresh sooner. Top movers are derived from it client-side (`moversFrom`).
+- `src/lib/market-table.ts` / `src/components/dex/markets-table.tsx`: Markets table filter + sort logic (pure, tested) and UI; `src/lib/use-pool-stats.ts` loads the stats after hydration.
 - `src/lib/chain-history.ts`: Koinos account-history reads and swap/sync event decoding.
 - `src/lib/dex.ts`: shared types (`Token`, `Pool`, `Trade`, `Market`), pool lookup by slug or address, candle building and constant-product quotes.
 - `src/lib/use-market.ts`: reads the root loader's market snapshot and refreshes it every 15 s.
