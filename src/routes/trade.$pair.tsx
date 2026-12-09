@@ -1,195 +1,196 @@
-import { Link, createFileRoute, notFound } from '@tanstack/react-router'
-import { ChevronDown, ExternalLink, Search, Wallet } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, createFileRoute, notFound } from "@tanstack/react-router";
+import { ChevronDown, ExternalLink, Search, Wallet } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { FavoriteButton } from '@/components/dex/favorite-button'
-import { CandleChart } from '@/components/dex/candle-chart'
-import type { ChartMarker } from '@/components/dex/candle-chart'
+import { FavoriteButton } from "@/components/dex/favorite-button";
+import { CandleChart } from "@/components/dex/candle-chart";
+import type { ChartMarker } from "@/components/dex/candle-chart";
 import {
   CompareModeSwitch,
   ComparePicker,
   IndicatorPicker,
   pairLabel,
-} from '@/components/dex/chart-controls'
-import { Change } from '@/components/dex/change'
-import { OrderBook } from '@/components/dex/order-book'
-import { SiteHeader } from '@/components/dex/site-header'
-import { SwapPanel } from '@/components/dex/swap-panel'
-import { TradeTape } from '@/components/dex/trade-tape'
-import { TraderTierIcon } from '@/components/dex/trader-tier-icon'
-import { WhaleLog } from '@/components/dex/whale-tracker'
-import { PairIcon } from '@/components/dex/token-icon'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+} from "@/components/dex/chart-controls";
+import { Change } from "@/components/dex/change";
+import { OrderBook } from "@/components/dex/order-book";
+import { SiteHeader } from "@/components/dex/site-header";
+import { SwapPanel } from "@/components/dex/swap-panel";
+import { TradeTape } from "@/components/dex/trade-tape";
+import { TraderTierIcon } from "@/components/dex/trader-tier-icon";
+import { WhaleLog } from "@/components/dex/whale-tracker";
+import { PairIcon } from "@/components/dex/token-icon";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from '@/components/ui/popover'
+} from "@/components/ui/popover";
 import {
   TIMEFRAMES,
   buildCandles,
   findPool,
   poolPrice,
   shortAddress,
-} from '@/lib/dex'
-import type { Market, Pool, TimeframeId, Trade } from '@/lib/dex'
+} from "@/lib/dex";
+import type { Market, Pool, TimeframeId, Trade } from "@/lib/dex";
 import {
   DOWN,
   UP,
   buildChartModel,
   invertCandles,
   sourceOptions,
-} from '@/lib/chart-model'
-import { formatAmount, formatPrice, formatUsd } from '@/lib/format'
-import { getPoolTrades } from '@/lib/koindx.functions'
-import { EXPLORER_URL } from '@/lib/koinos'
-import { useChartSettings } from '@/lib/use-chart-settings'
-import { useMarket } from '@/lib/use-market'
-import { cn } from '@/lib/utils'
-import { useWallet } from '@/lib/wallet'
-import {
-  RLE_ADDRESS,
-  findWhales,
-  tracksWhales,
-  whaleMarkers,
-} from '@/lib/whales'
-import { toast } from 'sonner'
+} from "@/lib/chart-model";
+import { formatAmount, formatPrice, formatUsd } from "@/lib/format";
+import { getPoolTrades } from "@/lib/koindx.functions";
+import { EXPLORER_URL } from "@/lib/koinos";
+import { useChartSettings } from "@/lib/use-chart-settings";
+import { useMarket } from "@/lib/use-market";
+import { cn } from "@/lib/utils";
+import { useWallet } from "@/lib/wallet";
+import { findWhales, trackedToken, whaleMarkers } from "@/lib/whales";
+import { toast } from "sonner";
 
-export const Route = createFileRoute('/trade/$pair')({
+export const Route = createFileRoute("/trade/$pair")({
   loader: async ({ params, parentMatchPromise }) => {
-    const market = (await parentMatchPromise).loaderData
-    const pool = market && findPool(market.pools, params.pair)
-    if (!market || !pool) throw notFound()
-    const name = `${market.tokens[pool.base].symbol}/${market.tokens[pool.quote].symbol}`
-    return { poolId: pool.id, name }
+    const market = (await parentMatchPromise).loaderData;
+    const pool = market && findPool(market.pools, params.pair);
+    if (!market || !pool) throw notFound();
+    const name = `${market.tokens[pool.base].symbol}/${market.tokens[pool.quote].symbol}`;
+    return { poolId: pool.id, name };
   },
   head: ({ loaderData }) => ({
-    meta: [{ title: `${loaderData?.name ?? 'Trade'} · KoinFlow` }],
+    meta: [{ title: `${loaderData?.name ?? "Trade"} · KoinFlow` }],
   }),
   component: TradePage,
-})
+});
 
 function TradePage() {
-  const { poolId } = Route.useLoaderData()
-  const { market } = useMarket()
-  const pool = market.pools.find((p) => p.id === poolId)
-  if (!pool) throw notFound()
+  const { poolId } = Route.useLoaderData();
+  const { market } = useMarket();
+  const pool = market.pools.find((p) => p.id === poolId);
+  if (!pool) throw notFound();
   return (
     <div className="flex min-h-screen flex-col">
       <SiteHeader />
       {/* Keyed so every piece of live state resets when switching pairs. */}
       <Terminal key={pool.id} pool={pool} market={market} />
     </div>
-  )
+  );
 }
 
-const DAY = 86_400_000
+const DAY = 86_400_000;
 
 /** On-chain swaps for a pool, polled while the terminal is open. */
 function usePoolTrades(pool: Pool, intervalMs = 12_000) {
-  const [trades, setTrades] = useState<Trade[] | null>(null)
-  const [error, setError] = useState(false)
-  const [freshId, setFreshId] = useState<string>()
+  const [trades, setTrades] = useState<Trade[] | null>(null);
+  const [error, setError] = useState(false);
+  const [freshId, setFreshId] = useState<string>();
   // When the last snapshot arrived; read in the callback so SSR and hydration match.
-  const [fetchedAt, setFetchedAt] = useState<number | null>(null)
-  const newest = useRef<string | null>(null)
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
+  const newest = useRef<string | null>(null);
 
   const load = useCallback(() => {
     return getPoolTrades({ data: { pool: pool.id } })
       .then((t) => {
         if (newest.current && t[0] && t[0].id !== newest.current)
-          setFreshId(t[0].id)
-        newest.current = t[0]?.id ?? null
-        setTrades(t)
-        setFetchedAt(Date.now())
-        setError(false)
+          setFreshId(t[0].id);
+        newest.current = t[0]?.id ?? null;
+        setTrades(t);
+        setFetchedAt(Date.now());
+        setError(false);
       })
-      .catch(() => setError(true))
-  }, [pool.id])
+      .catch(() => setError(true));
+  }, [pool.id]);
 
   useEffect(() => {
-    load()
-    const id = setInterval(load, intervalMs)
-    return () => clearInterval(id)
-  }, [load, intervalMs])
+    load();
+    const id = setInterval(load, intervalMs);
+    return () => clearInterval(id);
+  }, [load, intervalMs]);
 
-  return { trades, fetchedAt, error, freshId, reload: load }
+  return { trades, fetchedAt, error, freshId, reload: load };
 }
 
 /** Swaps for the comparison pairs, keyed by pool id and polled together. */
 function useCompareTrades(ids: string[], intervalMs = 15_000) {
-  const [trades, setTrades] = useState<Record<string, Trade[]>>({})
-  const key = ids.join(',')
+  const [trades, setTrades] = useState<Record<string, Trade[]>>({});
+  const key = ids.join(",");
 
   useEffect(() => {
-    if (!key) return
-    let alive = true
+    if (!key) return;
+    let alive = true;
     const load = () =>
       Promise.all(
-        key.split(',').map((pool) =>
+        key.split(",").map((pool) =>
           getPoolTrades({ data: { pool } })
             .then((t) => [pool, t] as const)
             .catch(() => null),
         ),
       ).then((rows) => {
-        if (!alive) return
+        if (!alive) return;
         setTrades((prev) => {
-          const next = { ...prev }
-          for (const r of rows) if (r) next[r[0]] = r[1]
-          return next
-        })
-      })
-    load()
-    const id = setInterval(load, intervalMs)
+          const next = { ...prev };
+          for (const r of rows) if (r) next[r[0]] = r[1];
+          return next;
+        });
+      });
+    load();
+    const id = setInterval(load, intervalMs);
     return () => {
-      alive = false
-      clearInterval(id)
-    }
-  }, [key, intervalMs])
+      alive = false;
+      clearInterval(id);
+    };
+  }, [key, intervalMs]);
 
-  return trades
+  return trades;
 }
 
 function Terminal({ pool, market }: { pool: Pool; market: Market }) {
-  const [timeframe, setTimeframe] = useState<TimeframeId>('1h')
-  const [tab, setTab] = useState<'trades' | 'pool' | 'orders'>('trades')
-  const { trades, fetchedAt: now, error, freshId, reload } = usePoolTrades(pool)
-  const wallet = useWallet()
+  const [timeframe, setTimeframe] = useState<TimeframeId>("1h");
+  const [tab, setTab] = useState<"trades" | "pool" | "orders">("trades");
+  const {
+    trades,
+    fetchedAt: now,
+    error,
+    freshId,
+    reload,
+  } = usePoolTrades(pool);
+  const wallet = useWallet();
 
-  const base = market.tokens[pool.base]
-  const quote = market.tokens[pool.quote]
-  const price = poolPrice(pool)
+  const base = market.tokens[pool.base];
+  const quote = market.tokens[pool.quote];
+  const price = poolPrice(pool);
   const candles = useMemo(
     () => buildCandles(trades ?? [], timeframe),
     [trades, timeframe],
-  )
+  );
 
   // Comparison pairs, ratios and indicators layered on the chart.
-  const [chartSettings, updateChart] = useChartSettings()
+  const [chartSettings, updateChart] = useChartSettings();
   const compares = useMemo(
     () =>
       chartSettings.compares.filter(
         (c) => c.pool !== pool.id && market.pools.some((p) => p.id === c.pool),
       ),
     [chartSettings.compares, pool.id, market.pools],
-  )
-  const compareTrades = useCompareTrades(compares.map((c) => c.pool))
-  const primaryLabel = pairLabel(market, pool)
+  );
+  const compareTrades = useCompareTrades(compares.map((c) => c.pool));
+  const primaryLabel = pairLabel(market, pool);
   const compareSeries = useMemo(
     () =>
       compares.map((c) => {
-        const p = market.pools.find((x) => x.id === c.pool)!
-        const built = buildCandles(compareTrades[c.pool] ?? [], timeframe)
+        const p = market.pools.find((x) => x.id === c.pool)!;
+        const built = buildCandles(compareTrades[c.pool] ?? [], timeframe);
         return {
           pool: c.pool,
           label: pairLabel(market, p, c.invert),
           candles: c.invert ? invertCandles(built) : built,
           loaded: c.pool in compareTrades,
-        }
+        };
       }),
     [compares, compareTrades, timeframe, market],
-  )
+  );
   const chartModel = useMemo(
     () =>
       buildChartModel({
@@ -202,43 +203,43 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
           86_400,
       }),
     [pool.id, primaryLabel, candles, compareSeries, chartSettings, timeframe],
-  )
+  );
   const sources = useMemo(
     () => sourceOptions({ label: primaryLabel }, compareSeries),
     [primaryLabel, compareSeries],
-  )
-  const comparing = compareSeries.length > 0
-  const ratioMode = comparing && chartSettings.mode === 'ratio'
-  const compareLoading = compareSeries.some((c) => !c.loaded)
+  );
+  const comparing = compareSeries.length > 0;
+  const ratioMode = comparing && chartSettings.mode === "ratio";
+  const compareLoading = compareSeries.some((c) => !c.loaded);
 
-  // Whale tracking (RLE pairs only): who the whales are, their swaps as
-  // chart markers, and a toast when one trades while the page is open.
-  const whaleTracking = tracksWhales(base, quote)
-  const rle = base.address === RLE_ADDRESS ? base : quote
-  const [showWhales, setShowWhales] = useState(true)
-  const [focusWhale, setFocusWhale] = useState<string | null>(null)
+  // Whale tracking (RLE and KURT pairs only): who the whales are, their swaps
+  // as chart markers, and a toast when one trades while the page is open.
+  const tracked = trackedToken(base, quote);
+  const whaleTracking = tracked !== null;
+  const [showWhales, setShowWhales] = useState(true);
+  const [focusWhale, setFocusWhale] = useState<string | null>(null);
   const whales = useMemo(
     () =>
       whaleTracking && trades ? findWhales(trades, pool, base, quote) : [],
     [whaleTracking, trades, pool, base, quote],
-  )
+  );
   const whaleSet = useMemo(
     () => new Set(whales.map((w) => w.account)),
     [whales],
-  )
+  );
   const markers = useMemo<ChartMarker[]>(() => {
-    if (!whaleTracking || !showWhales || ratioMode || !trades) return []
-    const who = focusWhale ? new Set([focusWhale]) : whaleSet
+    if (!whaleTracking || !showWhales || ratioMode || !trades) return [];
+    const who = focusWhale ? new Set([focusWhale]) : whaleSet;
     return whaleMarkers(trades, who, timeframe).map((m) => {
-      const buy = m.side === 'buy'
+      const buy = m.side === "buy";
       return {
         time: m.time,
-        position: buy ? 'belowBar' : 'aboveBar',
-        shape: buy ? 'arrowUp' : 'arrowDown',
+        position: buy ? "belowBar" : "aboveBar",
+        shape: buy ? "arrowUp" : "arrowDown",
         color: buy ? UP : DOWN,
-        text: `🐋 ${buy ? 'B' : 'S'} ${formatAmount(m.amount)}`,
-      }
-    })
+        text: `🐋 ${buy ? "B" : "S"} ${formatAmount(m.amount)}`,
+      };
+    });
   }, [
     whaleTracking,
     showWhales,
@@ -247,43 +248,43 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
     focusWhale,
     whaleSet,
     timeframe,
-  ])
-  const seenTrades = useRef<Set<string> | null>(null)
+  ]);
+  const seenTrades = useRef<Set<string> | null>(null);
   useEffect(() => {
-    if (!whaleTracking || !trades) return
-    const seen = seenTrades.current
-    seenTrades.current = new Set(trades.map((t) => t.id))
-    if (!seen) return
+    if (!whaleTracking || !trades) return;
+    const seen = seenTrades.current;
+    seenTrades.current = new Set(trades.map((t) => t.id));
+    if (!seen) return;
     for (const t of trades) {
-      if (seen.has(t.id) || !whaleSet.has(t.account)) continue
+      if (seen.has(t.id) || !whaleSet.has(t.account)) continue;
       toast(
-        `🐋 Whale ${t.side === 'buy' ? 'bought' : 'sold'} ${formatAmount(t.amount)} ${base.symbol}`,
+        `🐋 Whale ${t.side === "buy" ? "bought" : "sold"} ${formatAmount(t.amount)} ${base.symbol}`,
         {
           description: `${shortAddress(t.account)} at ${formatPrice(t.price)} ${quote.symbol}`,
         },
-      )
+      );
     }
-  }, [whaleTracking, trades, whaleSet, base.symbol, quote.symbol])
+  }, [whaleTracking, trades, whaleSet, base.symbol, quote.symbol]);
 
-  const last = trades?.[0]
-  const dir = last ? (last.side === 'buy' ? 1 : -1) : 0
+  const last = trades?.[0];
+  const dir = last ? (last.side === "buy" ? 1 : -1) : 0;
 
   // 24h stats from decoded swaps; `day` is null until history covers a full day.
   const day = useMemo(() => {
-    if (!trades?.length || now === null) return null
-    const since = now - DAY
-    const recent = trades.filter((t) => t.time >= since)
-    const before = trades.find((t) => t.time < since)
-    const open = before?.mid ?? null
-    const mids = recent.map((t) => t.mid)
+    if (!trades?.length || now === null) return null;
+    const since = now - DAY;
+    const recent = trades.filter((t) => t.time >= since);
+    const before = trades.find((t) => t.time < since);
+    const open = before?.mid ?? null;
+    const mids = recent.map((t) => t.mid);
     return {
       change: open ? ((price - open) / open) * 100 : null,
       high: mids.length ? Math.max(...mids, price) : null,
       low: mids.length ? Math.min(...mids, price) : null,
       volume: recent.reduce((s, t) => s + t.amount, 0),
       count: recent.length,
-    }
-  }, [trades, price, now])
+    };
+  }, [trades, price, now]);
 
   const mine = useMemo(
     () =>
@@ -291,7 +292,7 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
         ? (trades ?? []).filter((t) => t.account === wallet.address)
         : [],
     [trades, wallet.address],
-  )
+  );
 
   return (
     <main className="flex flex-1 flex-col gap-px bg-border">
@@ -308,8 +309,8 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
         <div>
           <div
             className={cn(
-              'num text-xl font-semibold',
-              dir >= 0 ? 'text-up' : 'text-down',
+              "num text-xl font-semibold",
+              dir >= 0 ? "text-up" : "text-down",
             )}
           >
             {formatPrice(price)}
@@ -319,20 +320,20 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
           </div>
         </div>
         <HeaderStat label="24h change">
-          {day?.change != null ? <Change value={day.change} /> : '—'}
+          {day?.change != null ? <Change value={day.change} /> : "—"}
         </HeaderStat>
         <HeaderStat label="24h high">
-          {day?.high != null ? formatPrice(day.high) : '—'}
+          {day?.high != null ? formatPrice(day.high) : "—"}
         </HeaderStat>
         <HeaderStat label="24h low">
-          {day?.low != null ? formatPrice(day.low) : '—'}
+          {day?.low != null ? formatPrice(day.low) : "—"}
         </HeaderStat>
         <HeaderStat label={`24h volume (${base.symbol})`}>
-          {day ? formatAmount(day.volume) : '—'}
+          {day ? formatAmount(day.volume) : "—"}
         </HeaderStat>
         <HeaderStat label="Liquidity">{formatUsd(pool.tvlUsd)}</HeaderStat>
         <HeaderStat label="Swaps (all time)">
-          {pool.txCount.toLocaleString('en-US')}
+          {pool.txCount.toLocaleString("en-US")}
         </HeaderStat>
       </div>
 
@@ -345,10 +346,10 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
                 key={t.id}
                 onClick={() => setTimeframe(t.id)}
                 aria-pressed={timeframe === t.id}
-                aria-label={`${t.id === '1w' ? 'Weekly' : t.id === '1M' ? 'Monthly' : t.label} candles`}
+                aria-label={`${t.id === "1w" ? "Weekly" : t.id === "1M" ? "Monthly" : t.label} candles`}
                 className={cn(
-                  'num rounded px-2 py-1 text-xs text-muted-foreground hover:text-foreground',
-                  timeframe === t.id && 'bg-secondary text-foreground',
+                  "num rounded px-2 py-1 text-xs text-muted-foreground hover:text-foreground",
+                  timeframe === t.id && "bg-secondary text-foreground",
                 )}
               >
                 {t.label}
@@ -379,12 +380,12 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
                 aria-pressed={showWhales}
                 title={
                   showWhales
-                    ? 'Hide whale swaps on the chart'
-                    : 'Show whale swaps on the chart'
+                    ? "Hide whale swaps on the chart"
+                    : "Show whale swaps on the chart"
                 }
                 className={cn(
-                  'h-7 gap-1.5 px-2 text-xs text-muted-foreground',
-                  showWhales && 'bg-secondary text-foreground',
+                  "h-7 gap-1.5 px-2 text-xs text-muted-foreground",
+                  showWhales && "bg-secondary text-foreground",
                 )}
               >
                 <TraderTierIcon tier="whale" />
@@ -398,15 +399,15 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
             )}
             <span className="ml-auto hidden text-[11px] text-muted-foreground xl:block">
               {error
-                ? 'Could not reach the Koinos node, retrying…'
-                : `Candles from the last ${trades?.length ?? '…'} on-chain swaps`}
+                ? "Could not reach the Koinos node, retrying…"
+                : `Candles from the last ${trades?.length ?? "…"} on-chain swaps`}
             </span>
           </div>
-          {(timeframe === '1w' || timeframe === '1M') && (
+          {(timeframe === "1w" || timeframe === "1M") && (
             <p className="px-4 py-2 text-xs text-muted-foreground">
-              {timeframe === '1w'
-                ? 'Weeks start Monday (UTC).'
-                : 'Calendar months start on the 1st (UTC).'}{' '}
+              {timeframe === "1w"
+                ? "Weeks start Monday (UTC)."
+                : "Calendar months start on the 1st (UTC)."}{" "}
               Recent swaps only; older history and the first candle may be
               incomplete.
             </p>
@@ -421,18 +422,18 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
           <CandleChart
             model={chartModel}
             markers={markers}
-            viewKey={`${pool.id}:${timeframe}:${chartSettings.mode}:${compares.map((c) => c.pool).join(',')}`}
+            viewKey={`${pool.id}:${timeframe}:${chartSettings.mode}:${compares.map((c) => c.pool).join(",")}`}
             loading={trades === null || (ratioMode && compareLoading)}
             emptyText={
               ratioMode
-                ? 'No overlapping swap history between these pairs yet.'
-                : 'No recent swaps in this pool yet.'
+                ? "No overlapping swap history between these pairs yet."
+                : "No recent swaps in this pool yet."
             }
             className={cn(
-              'flex-1',
+              "flex-1",
               Object.keys(chartModel.panes).length > 0
-                ? 'min-h-[560px]'
-                : 'min-h-[420px]',
+                ? "min-h-[560px]"
+                : "min-h-[420px]",
             )}
           />
         </section>
@@ -470,12 +471,12 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
               whales={whales}
               base={base}
               quote={quote}
-              tracked={rle}
+              tracked={tracked ?? base}
               now={now}
               selected={focusWhale}
               onSelect={(a) => {
-                setFocusWhale(a)
-                if (a) setShowWhales(true)
+                setFocusWhale(a);
+                if (a) setShowWhales(true);
               }}
             />
           )}
@@ -486,17 +487,17 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
           <div className="flex gap-4 border-b px-3">
             {(
               [
-                ['trades', 'Recent swaps'],
-                ['pool', 'Pool info'],
-                ['orders', 'My swaps'],
+                ["trades", "Recent swaps"],
+                ["pool", "Pool info"],
+                ["orders", "My swaps"],
               ] as const
             ).map(([id, label]) => (
               <button
                 key={id}
                 onClick={() => setTab(id)}
                 className={cn(
-                  '-mb-px border-b-2 border-transparent py-2 text-xs font-medium text-muted-foreground',
-                  tab === id && 'border-primary text-foreground',
+                  "-mb-px border-b-2 border-transparent py-2 text-xs font-medium text-muted-foreground",
+                  tab === id && "border-primary text-foreground",
                 )}
               >
                 {label}
@@ -504,7 +505,7 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
             ))}
           </div>
           <div className="h-64">
-            {tab === 'trades' &&
+            {tab === "trades" &&
               (trades === null ? (
                 <Empty>Loading swaps from the chain…</Empty>
               ) : trades.length === 0 ? (
@@ -517,12 +518,12 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
                   freshId={freshId}
                 />
               ))}
-            {tab === 'pool' && (
+            {tab === "pool" && (
               <div className="grid gap-6 overflow-y-auto p-4 text-sm sm:grid-cols-2">
                 {[base, quote].map((t) => (
                   <div key={t.id} className="rounded-lg border p-4">
                     <div className="mb-3 flex items-center gap-2 font-display font-semibold">
-                      {t.name}{' '}
+                      {t.name}{" "}
                       <span className="text-muted-foreground">{t.symbol}</span>
                     </div>
                     <InfoRow label="Pool reserve">
@@ -533,7 +534,7 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
                       )}
                     </InfoRow>
                     <InfoRow label="USD price">
-                      {t.usd ? formatUsd(t.usd, false) : '—'}
+                      {t.usd ? formatUsd(t.usd, false) : "—"}
                     </InfoRow>
                     <InfoRow label="Contract">
                       <ExplorerLink address={t.address} />
@@ -552,7 +553,7 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
                 </div>
               </div>
             )}
-            {tab === 'orders' &&
+            {tab === "orders" &&
               (!wallet.address ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
                   <Wallet className="size-6" />
@@ -578,14 +579,14 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
         </section>
       </div>
     </main>
-  )
+  );
 }
 
 function PairPicker({ pool, market }: { pool: Pool; market: Market }) {
-  const [open, setOpen] = useState(false)
-  const [query, setQuery] = useState('')
-  const { tokens } = market
-  const q = query.trim().toLowerCase()
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const { tokens } = market;
+  const q = query.trim().toLowerCase();
   const list = market.pools
     .filter(
       (p) =>
@@ -596,7 +597,7 @@ function PairPicker({ pool, market }: { pool: Pool; market: Market }) {
             t.name.toLowerCase().includes(q),
         ),
     )
-    .slice(0, 60)
+    .slice(0, 60);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger className="flex items-center gap-3 rounded-lg px-1 py-1 hover:bg-secondary">
@@ -651,7 +652,7 @@ function PairPicker({ pool, market }: { pool: Pool; market: Market }) {
         </div>
       </PopoverContent>
     </Popover>
-  )
+  );
 }
 
 function ExplorerLink({ address }: { address: string }) {
@@ -664,7 +665,7 @@ function ExplorerLink({ address }: { address: string }) {
     >
       {shortAddress(address)} <ExternalLink className="size-3" />
     </a>
-  )
+  );
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
@@ -672,22 +673,22 @@ function Empty({ children }: { children: React.ReactNode }) {
     <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
       {children}
     </div>
-  )
+  );
 }
 
 function HeaderStat({
   label,
   children,
 }: {
-  label: string
-  children: React.ReactNode
+  label: string;
+  children: React.ReactNode;
 }) {
   return (
     <div>
       <div className="text-[11px] text-muted-foreground">{label}</div>
       <div className="num text-sm">{children}</div>
     </div>
-  )
+  );
 }
 
 function PanelTitle({ children }: { children: React.ReactNode }) {
@@ -695,20 +696,20 @@ function PanelTitle({ children }: { children: React.ReactNode }) {
     <div className="border-b px-3 py-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
       {children}
     </div>
-  )
+  );
 }
 
 function InfoRow({
   label,
   children,
 }: {
-  label: string
-  children: React.ReactNode
+  label: string;
+  children: React.ReactNode;
 }) {
   return (
     <div className="flex justify-between py-1">
       <span className="text-muted-foreground">{label}</span>
       <span className="num">{children}</span>
     </div>
-  )
+  );
 }
