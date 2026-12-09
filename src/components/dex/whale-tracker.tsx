@@ -12,7 +12,7 @@ import type { Whale, WhaleReason } from '@/lib/whales'
 import { cn } from '@/lib/utils'
 
 const REASONS: Record<WhaleReason, { label: string; help: string }> = {
-  watchlist: { label: 'Pinned', help: 'On the RLE whale watchlist' },
+  watchlist: { label: 'Pinned', help: 'On the whale watchlist' },
   volume: { label: 'Volume', help: 'Swapped $10k+ in this pool' },
   size: {
     label: 'Big swap',
@@ -94,7 +94,7 @@ export function WhaleLog({
   whales: Whale[]
   base: Token
   quote: Token
-  /** Token whose holdings are shown (RLE). */
+  /** Token whose holdings are shown (RLE or KURT). */
   tracked: Token
   now: number | null
   /** Wallet whose swaps are highlighted on the chart, if any. */
