@@ -4,12 +4,22 @@ import { z } from 'zod'
 import {
   decodeTrades,
   getHistory,
+  getMaxSupply,
+  getTokenBalance,
   getTotalSupply,
   getTxTimes,
 } from '@/lib/chain-history'
 import type { HistoryEntry } from '@/lib/chain-history'
 import { FEE_BPS, findPool, poolPrice, windowStats } from '@/lib/dex'
-import type { Market, Pool, PoolStats, Token, Trade } from '@/lib/dex'
+import type {
+  Market,
+  Pool,
+  PoolStats,
+  Token,
+  TokenSupply,
+  Trade,
+} from '@/lib/dex'
+import { NON_CIRCULATING } from '@/data/non-circulating'
 
 const KOINDX_API = 'https://api.koindx.com'
 const TOKEN_LIST =
@@ -470,3 +480,91 @@ function cachedStats() {
 export const getPoolStats = createServerFn({ method: 'GET' }).handler(() =>
   cachedStats(),
 )
+
+/**
+ * Total, circulating and max supply for one token, read straight from its
+ * contract. Circulating leaves out the token contract's own balance and any
+ * wallets listed in `src/data/non-circulating.ts`. Cached per instance, since
+ * supplies move slowly.
+ */
+const tokenSupplyCache = new Map<
+  string,
+  { at: number; data: Promise<TokenSupply> }
+>()
+const TOKEN_SUPPLY_TTL = 5 * 60_000
+const UNCAPPED = new Set(['koin', 'vhp'])
+const isAddress = (a: string) => /^1[1-9A-HJ-NP-Za-km-z]{25,39}$/.test(a)
+
+async function loadTokenSupply(token: Token): Promise<TokenSupply> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 8_000)
+  try {
+    const holders = [
+      { address: token.address, label: 'Token contract' },
+      ...(NON_CIRCULATING[token.address] ?? []).filter(
+        (w) => isAddress(w.address) && w.address !== token.address,
+      ),
+    ]
+    const scale = 10 ** token.decimals
+    const [total, max, balances] = await Promise.all([
+      getTotalSupply(token.address, ctrl.signal).then(
+        (v) => Number(v) / scale,
+        () => token.supply,
+      ),
+      UNCAPPED.has(token.id)
+        ? Promise.resolve(null)
+        : getMaxSupply(token.address, ctrl.signal).catch(() => null),
+      Promise.all(
+        holders.map((h) =>
+          getTokenBalance(token.address, h.address, ctrl.signal).then(
+            (v) => Number(v) / scale,
+            () => null,
+          ),
+        ),
+      ),
+    ])
+    const excluded = holders.flatMap((h, i) => {
+      const amount = balances[i]
+      return amount ? [{ ...h, amount }] : []
+    })
+    // An unread excluded balance would overstate circulating supply, so leave it unknown.
+    const complete = balances.every((b) => b !== null)
+    const locked = excluded.reduce((sum, e) => sum + e.amount, 0)
+    return {
+      token: token.id,
+      total,
+      circulating:
+        total !== null && complete ? Math.max(0, total - locked) : null,
+      max: max === null ? null : Number(max) / scale,
+      maxKind: UNCAPPED.has(token.id)
+        ? 'uncapped'
+        : max !== null
+          ? 'onchain'
+          : 'none',
+      excluded,
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export const getTokenSupply = createServerFn({ method: 'GET' })
+  .validator(
+    z.object({
+      token: z.string().regex(/^(koin|vhp|1[1-9A-HJ-NP-Za-km-z]{25,39})$/),
+    }),
+  )
+  .handler(async ({ data }): Promise<TokenSupply> => {
+    const market = await cachedMarket()
+    const token = market.tokens[data.token]
+    if (!token) throw new Error('Unknown token')
+    const hit = tokenSupplyCache.get(token.id)
+    if (hit && Date.now() - hit.at < TOKEN_SUPPLY_TTL) return hit.data
+    const entry = { at: Date.now(), data: loadTokenSupply(token) }
+    tokenSupplyCache.set(token.id, entry)
+    entry.data.catch(() => {
+      if (tokenSupplyCache.get(token.id) === entry)
+        tokenSupplyCache.delete(token.id)
+    })
+    return entry.data
+  })

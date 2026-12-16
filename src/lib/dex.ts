@@ -311,3 +311,21 @@ export function moversFrom(stats: PoolStats[]): Mover[] {
     )
     .sort((a, b) => b.change - a.change)
 }
+
+/** Supply figures for one token, read from its contract. Amounts are in token units. */
+export type TokenSupply = {
+  token: string
+  /** KCS-4 `total_supply`, or null when it couldn't be read. */
+  total: number | null
+  /** Total supply minus the balances in `excluded`. */
+  circulating: number | null
+  /** Supply cap, when `maxKind` is `onchain`. */
+  max: number | null
+  /**
+   * `onchain`: the contract publishes `max_supply`. `uncapped`: the protocol
+   * has no cap (KOIN and VHP). `none`: the contract doesn't publish a cap.
+   */
+  maxKind: 'onchain' | 'uncapped' | 'none'
+  /** Balances left out of circulating supply. */
+  excluded: { address: string; label: string; amount: number }[]
+}
