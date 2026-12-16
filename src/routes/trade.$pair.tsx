@@ -21,6 +21,12 @@ import { WhaleLog } from "@/components/dex/whale-tracker";
 import { PairIcon } from "@/components/dex/token-icon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import {
   Popover,
   PopoverContent,
@@ -33,7 +39,14 @@ import {
   poolPrice,
   shortAddress,
 } from "@/lib/dex";
-import type { Market, Pool, TimeframeId, Trade } from "@/lib/dex";
+import type {
+  Market,
+  Pool,
+  TimeframeId,
+  Token,
+  TokenSupply,
+  Trade,
+} from "@/lib/dex";
 import {
   DOWN,
   UP,
@@ -42,7 +55,7 @@ import {
   sourceOptions,
 } from "@/lib/chart-model";
 import { formatAmount, formatPrice, formatUsd } from "@/lib/format";
-import { getPoolTrades } from "@/lib/koindx.functions";
+import { getPoolTrades, getTokenSupply } from "@/lib/koindx.functions";
 import { EXPLORER_URL } from "@/lib/koinos";
 import { useChartSettings } from "@/lib/use-chart-settings";
 import { useMarket } from "@/lib/use-market";
@@ -536,6 +549,7 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
                     <InfoRow label="USD price">
                       {t.usd ? formatUsd(t.usd, false) : "—"}
                     </InfoRow>
+                    <SupplyRows token={t} />
                     <InfoRow label="Contract">
                       <ExplorerLink address={t.address} />
                     </InfoRow>
@@ -696,6 +710,80 @@ function PanelTitle({ children }: { children: React.ReactNode }) {
     <div className="border-b px-3 py-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
       {children}
     </div>
+  );
+}
+
+/** Total, circulating and max supply for a token, read from its contract once the tab opens. */
+function useTokenSupply(token: string) {
+  const [state, setState] = useState<{
+    token: string;
+    data: TokenSupply | null;
+  } | null>(null);
+  useEffect(() => {
+    let live = true;
+    getTokenSupply({ data: { token } })
+      .then((data) => live && setState({ token, data }))
+      .catch(() => live && setState({ token, data: null }));
+    return () => {
+      live = false;
+    };
+  }, [token]);
+  return state?.token === token ? state : null;
+}
+
+function SupplyRows({ token }: { token: Token }) {
+  const state = useTokenSupply(token.id);
+  if (!state)
+    return (
+      <>
+        {["Circulating supply", "Max supply"].map((label) => (
+          <InfoRow key={label} label={label}>
+            <Skeleton className="inline-block h-4 w-20 align-middle" />
+          </InfoRow>
+        ))}
+      </>
+    );
+  const s = state.data;
+  const amount = (n: number | null | undefined) =>
+    n === null || n === undefined ? "—" : `${formatAmount(n)} ${token.symbol}`;
+  const circulating = s?.circulating ?? null;
+  const mcap =
+    circulating !== null && token.usd > 0 ? circulating * token.usd : null;
+  return (
+    <>
+      <InfoRow label="Circulating supply">
+        {s && s.excluded.length > 0 && circulating !== null ? (
+          <Tooltip>
+            <TooltipTrigger className="cursor-help underline decoration-dotted underline-offset-4">
+              {amount(circulating)}
+            </TooltipTrigger>
+            <TooltipContent className="num">
+              Excludes{" "}
+              {s.excluded
+                .map((e) => `${formatAmount(e.amount)} in ${e.label}`)
+                .join(", ")}
+            </TooltipContent>
+          </Tooltip>
+        ) : (
+          amount(circulating)
+        )}
+      </InfoRow>
+      <InfoRow label="Total supply">{amount(s?.total ?? token.supply)}</InfoRow>
+      <InfoRow label="Max supply">
+        {!s ? (
+          "—"
+        ) : s.maxKind === "onchain" ? (
+          amount(s.max)
+        ) : s.maxKind === "uncapped" ? (
+          <span className="text-muted-foreground">No cap (inflationary)</span>
+        ) : (
+          <span className="text-muted-foreground">Not set on-chain</span>
+        )}
+      </InfoRow>
+      <InfoRow label="Circulating market cap">
+        {mcap === null ? "—" : formatUsd(mcap)}
+      </InfoRow>
+    </>
   );
 }
 

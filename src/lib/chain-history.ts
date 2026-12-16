@@ -17,7 +17,10 @@ export async function rpc<T>(
     signal,
   })
   if (!res.ok) throw new Error(`Koinos RPC ${method} failed (${res.status})`)
-  const json = (await res.json()) as { result?: T; error?: { message: string } }
+  const json = (await res.json()) as {
+    result?: T
+    error?: { message: string }
+  }
   if (json.error || !json.result)
     throw new Error(json.error?.message ?? `Koinos RPC ${method} failed`)
   return json.result
@@ -195,6 +198,65 @@ export async function getTotalSupply(contract: string, signal?: AbortSignal) {
   const r = await rpc<{ result?: string }>(
     'chain.read_contract',
     { contract_id: contract, entry_point: TOTAL_SUPPLY, args: '' },
+    signal,
+  )
+  if (!r.result) return 0n
+  return num(
+    readFields(utils.decodeBase64url(r.result.replace(/=+$/, ''))).get(1),
+  )
+}
+
+/** `max_supply` entry point, exposed by capped token contracts (not part of KCS-4). */
+const MAX_SUPPLY = 0x02c683fd
+/** KCS-4 `balance_of` entry point. */
+const BALANCE_OF = 0x5c721497
+
+/**
+ * Raw on-chain max supply of a token contract, in base units, or null when the
+ * contract doesn't publish one (most Koinos tokens don't).
+ */
+export async function getMaxSupply(contract: string, signal?: AbortSignal) {
+  try {
+    const r = await rpc<{ result?: string }>(
+      'chain.read_contract',
+      { contract_id: contract, entry_point: MAX_SUPPLY, args: '' },
+      signal,
+    )
+    if (!r.result) return null
+    const v = num(
+      readFields(utils.decodeBase64url(r.result.replace(/=+$/, ''))).get(1),
+    )
+    return v > 0n ? v : null
+  } catch (e) {
+    // A missing entry point fails the read; anything else (network, abort) is a real error.
+    const transport =
+      signal?.aborted ||
+      !(e instanceof Error) ||
+      e instanceof TypeError ||
+      /failed \(/.test(e.message)
+    if (transport) throw e
+    return null
+  }
+}
+
+/** Raw KCS-4 balance of `owner` in a token contract, in base units. */
+export async function getTokenBalance(
+  contract: string,
+  owner: string,
+  signal?: AbortSignal,
+) {
+  const address = utils.decodeBase58(owner)
+  const args = new Uint8Array(2 + address.length)
+  args[0] = 0x0a // field 1, length-delimited
+  args[1] = address.length
+  args.set(address, 2)
+  const r = await rpc<{ result?: string }>(
+    'chain.read_contract',
+    {
+      contract_id: contract,
+      entry_point: BALANCE_OF,
+      args: utils.encodeBase64url(args),
+    },
     signal,
   )
   if (!r.result) return 0n
