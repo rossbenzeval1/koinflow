@@ -3,6 +3,7 @@ import type { Abi } from 'koilib'
 
 import { PERIPHERY, amountOut } from '@/lib/dex'
 import type { Pool, Token } from '@/lib/dex'
+import { PLATFORM_FEE_WALLET, platformFeeUnits } from '@/lib/platform-fee'
 import { getProvider, loadKondor } from '@/lib/wallet'
 
 const KOINDX_API = 'https://api.koindx.com'
@@ -81,18 +82,28 @@ async function reservesFor(pool: Pool, tokenIn: Token, tokenOut: Token) {
   ] as const
 }
 
-export type SwapResult = { txId: string; minOut: number; blockNumber?: number }
+export type SwapResult = {
+  txId: string
+  minOut: number
+  /** KoinFlow fee paid, in KOIN. */
+  fee: number
+  blockNumber?: number
+}
 
 /**
  * Swaps an exact `amount` of `tokenIn` through the pool's KoinDX periphery,
  * signed and broadcast by Kondor. Reverts on-chain if fewer than the
- * slippage-adjusted output would be received.
+ * slippage-adjusted output would be received. The same transaction transfers
+ * the KoinFlow fee (0.25%, in KOIN) to the fee wallet, so the swap and the fee
+ * land or revert together.
  */
 export async function swapExactIn(opts: {
   account: string
   pool: Pool
   tokenIn: Token
   tokenOut: Token
+  /** The KOIN token, which the KoinFlow fee is paid in. */
+  koin: Token
   amount: string
   slippagePct: number
   onSent?: (txId: string) => void
@@ -105,6 +116,17 @@ export async function swapExactIn(opts: {
   const out = amountOut(amountIn, rIn, rOut)
   const minOut = (out * BigInt(Math.round((100 - slippagePct) * 100))) / 10_000n
   if (minOut <= 0n) throw new Error('Amount is too small for this pool')
+  const fee = platformFeeUnits({
+    tokenIn,
+    tokenOut,
+    koin: opts.koin,
+    amountIn,
+    expectedOut: out,
+  })
+  if (fee === null)
+    throw new Error(
+      'Can’t value this swap in KOIN for the KoinFlow fee. Try again once prices load.',
+    )
 
   const kondor = await loadKondor()
   const provider = getProvider()
@@ -137,6 +159,20 @@ export async function swapExactIn(opts: {
     amountOutMin: minOut.toString(),
     path: [tokenIn.id, tokenOut.id],
   })
+  // After the swap, so a KOIN-out swap's own output can pay the fee.
+  if (fee > 0n) {
+    const koin = new Contract({
+      id: opts.koin.address,
+      abi: utils.tokenAbi,
+      provider,
+      signer,
+    })
+    await tx.pushOperation(koin.functions.transfer, {
+      from: account,
+      to: PLATFORM_FEE_WALLET,
+      value: fee.toString(),
+    })
+  }
 
   const receipt = await tx.send()
   const txId = tx.transaction.id!
@@ -156,6 +192,7 @@ export async function swapExactIn(opts: {
   return {
     txId,
     blockNumber,
+    fee: Number(utils.formatUnits(fee.toString(), opts.koin.decimals)),
     minOut: Number(utils.formatUnits(minOut.toString(), tokenOut.decimals)),
   }
 }

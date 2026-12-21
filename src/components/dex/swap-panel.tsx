@@ -8,6 +8,7 @@ import { quoteSwap } from '@/lib/dex'
 import type { Pool, Token } from '@/lib/dex'
 import { formatAmount, formatPrice } from '@/lib/format'
 import { EXPLORER_URL } from '@/lib/koinos'
+import { PLATFORM_FEE_BPS, platformFee } from '@/lib/platform-fee'
 import { swapExactIn } from '@/lib/swap'
 import { cn } from '@/lib/utils'
 import { useBalances, useWallet } from '@/lib/wallet'
@@ -21,12 +22,15 @@ export function SwapPanel({
   pool,
   base,
   quote,
+  koin,
   price,
   onSwapped,
 }: {
   pool: Pool
   base: Token
   quote: Token
+  /** KOIN, which the KoinFlow fee is paid in. */
+  koin: Token
   price: number
   onSwapped?: () => void
 }) {
@@ -34,7 +38,11 @@ export function SwapPanel({
   // Kondor shows one request at a time; a swap sent while the watchlist
   // message is open gets stuck behind it.
   const { approving } = useWatchlist()
-  const { balances, exact, refresh } = useBalances([base, quote])
+  const { balances, exact, refresh } = useBalances(
+    [base, quote].some((t) => t.id === koin.id)
+      ? [base, quote]
+      : [base, quote, koin],
+  )
   const [side, setSide] = useState<'buy' | 'sell'>('buy')
   const [amount, setAmount] = useState('')
   const [slippage, setSlippage] = useState<number>(0.5)
@@ -47,8 +55,33 @@ export function SwapPanel({
   const value = Number(amount) || 0
   const q = quoteSwap(pool, side, value)
   const minOut = q.out * (1 - slippage / 100)
+  const fee = value
+    ? platformFee({
+        tokenIn: pay,
+        tokenOut: get,
+        koin,
+        amountIn: value,
+        expectedOut: q.out,
+      })
+    : 0
   const balance = balances[pay.id]
   const short = wallet.address && Number.isFinite(balance) && value > balance
+  // KOIN in: the fee comes on top of the amount. Neither side KOIN: it's paid
+  // from the wallet's KOIN. KOIN out: the swap's own output covers it.
+  const feeFromBalance =
+    get.id === koin.id
+      ? 0
+      : pay.id === koin.id
+        ? value + (fee ?? 0)
+        : (fee ?? 0)
+  const koinBalance = balances[koin.id]
+  const shortKoin =
+    !short &&
+    !!wallet.address &&
+    get.id !== koin.id &&
+    Number.isFinite(koinBalance) &&
+    feeFromBalance > koinBalance
+  const feeUnknown = !!value && fee === null
 
   async function submit() {
     if (!wallet.address) return wallet.connect()
@@ -61,6 +94,7 @@ export function SwapPanel({
         pool,
         tokenIn: pay,
         tokenOut: get,
+        koin,
         amount,
         slippagePct: slippage,
         onSent: () => {
@@ -77,7 +111,7 @@ export function SwapPanel({
           `Swapped ${formatAmount(value)} ${payToken} for ${getToken}`,
           {
             id,
-            description: `Included in block #${r.blockNumber.toLocaleString('en-US')}`,
+            description: `Included in block #${r.blockNumber.toLocaleString('en-US')} · KoinFlow fee ${formatAmount(r.fee)} KOIN`,
             action,
           },
         )
@@ -114,7 +148,11 @@ export function SwapPanel({
             ? 'Enter an amount'
             : short
               ? `Insufficient ${payToken}`
-              : `${side === 'buy' ? 'Buy' : 'Sell'} ${base.symbol}`
+              : shortKoin
+                ? 'Not enough KOIN for the KoinFlow fee'
+                : feeUnknown
+                  ? 'Waiting for prices to value the fee'
+                  : `${side === 'buy' ? 'Buy' : 'Sell'} ${base.symbol}`
 
   return (
     <div className="flex h-full flex-col gap-4 p-4">
@@ -143,8 +181,23 @@ export function SwapPanel({
               <button
                 type="button"
                 className="num hover:text-foreground"
-                onClick={() => exact[pay.id] && setAmount(exact[pay.id])}
-                title="Use full balance"
+                onClick={() => {
+                  const full = exact[pay.id]
+                  if (!full) return
+                  // Paying in KOIN: leave room for the KoinFlow fee on top.
+                  if (pay.id !== koin.id) return setAmount(full)
+                  const units = BigInt(
+                    full
+                      .replace('.', '')
+                      .padEnd(full.split('.')[0].length + pay.decimals, '0'),
+                  )
+                  const spend = (units * 10_000n) / (10_000n + PLATFORM_FEE_BPS)
+                  const str = spend.toString().padStart(pay.decimals + 1, '0')
+                  setAmount(
+                    `${str.slice(0, -pay.decimals)}.${str.slice(-pay.decimals)}`,
+                  )
+                }}
+                title="Use full balance (minus the KoinFlow fee when paying in KOIN)"
               >
                 Balance{' '}
                 {balance === undefined
@@ -240,6 +293,14 @@ export function SwapPanel({
           }
         />
         <Line
+          label="KoinFlow fee"
+          value={
+            value && fee !== null
+              ? `${formatAmount(fee)} KOIN`
+              : `${Number(PLATFORM_FEE_BPS) / 100}% in KOIN`
+          }
+        />
+        <Line
           label="Minimum received"
           value={value ? `${formatAmount(minOut)} ${getToken}` : '—'}
         />
@@ -257,7 +318,8 @@ export function SwapPanel({
           wallet.connecting ||
           stage !== 'idle' ||
           (!!wallet.address && approving) ||
-          (!!wallet.address && (!value || !!short || q.out <= 0))
+          (!!wallet.address &&
+            (!value || !!short || shortKoin || feeUnknown || q.out <= 0))
         }
       >
         {stage !== 'idle' && (
@@ -279,6 +341,8 @@ export function SwapPanel({
             <ExternalLink className="size-2.5" />
           </a>
           , signed in Kondor, and revert if you'd receive less than the minimum.
+          Every swap includes a {Number(PLATFORM_FEE_BPS) / 100}% KoinFlow fee,
+          paid in KOIN in the same transaction.
         </span>
       </p>
     </div>
