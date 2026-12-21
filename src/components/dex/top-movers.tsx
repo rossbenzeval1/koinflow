@@ -45,7 +45,7 @@ export function TopMovers({
           Top movers
         </h2>
         <p className="text-sm text-muted-foreground">
-          24h price change across the most liquid pools, from on-chain swaps.
+          24h price change across every pool on the market, biggest moves first, from on-chain swaps.
         </p>
       </div>
       {error && !movers ? (

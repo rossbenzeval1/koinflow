@@ -326,6 +326,8 @@ export type TokenSupply = {
    * has no cap (KOIN and VHP). `none`: the contract doesn't publish a cap.
    */
   maxKind: 'onchain' | 'uncapped' | 'none'
+  /** Balance of the token's burn address, when it has one listed. */
+  burnt: { address: string; amount: number | null } | null
   /** Balances left out of circulating supply. */
   excluded: { address: string; label: string; amount: number }[]
 }

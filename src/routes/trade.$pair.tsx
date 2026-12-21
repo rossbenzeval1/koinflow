@@ -54,6 +54,7 @@ import {
   invertCandles,
   sourceOptions,
 } from "@/lib/chart-model";
+import { BURN_ADDRESSES } from "@/data/burnt-supply";
 import { formatAmount, formatPrice, formatUsd } from "@/lib/format";
 import { getPoolTrades, getTokenSupply } from "@/lib/koindx.functions";
 import { EXPLORER_URL } from "@/lib/koinos";
@@ -473,6 +474,7 @@ function Terminal({ pool, market }: { pool: Pool; market: Market }) {
               pool={pool}
               base={base}
               quote={quote}
+              koin={market.tokens.koin}
               price={price}
               onSwapped={reload}
             />
@@ -733,10 +735,14 @@ function useTokenSupply(token: string) {
 
 function SupplyRows({ token }: { token: Token }) {
   const state = useTokenSupply(token.id);
+  const burnAddress = BURN_ADDRESSES[token.address];
   if (!state)
     return (
       <>
-        {["Circulating supply", "Max supply"].map((label) => (
+        {[
+          "Circulating supply",
+          burnAddress ? "Burnt supply" : "Max supply",
+        ].map((label) => (
           <InfoRow key={label} label={label}>
             <Skeleton className="inline-block h-4 w-20 align-middle" />
           </InfoRow>
@@ -769,17 +775,33 @@ function SupplyRows({ token }: { token: Token }) {
         )}
       </InfoRow>
       <InfoRow label="Total supply">{amount(s?.total ?? token.supply)}</InfoRow>
-      <InfoRow label="Max supply">
-        {!s ? (
-          "—"
-        ) : s.maxKind === "onchain" ? (
-          amount(s.max)
-        ) : s.maxKind === "uncapped" ? (
-          <span className="text-muted-foreground">No cap (inflationary)</span>
-        ) : (
-          <span className="text-muted-foreground">Not set on-chain</span>
-        )}
-      </InfoRow>
+      {burnAddress ? (
+        <>
+          <InfoRow label="Burnt supply">
+            {s?.burnt?.amount == null
+              ? "—"
+              : `${s.burnt.amount.toLocaleString("en-US", {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })} ${token.symbol}`}
+          </InfoRow>
+          <InfoRow label="Burn address">
+            <ExplorerLink address={burnAddress} />
+          </InfoRow>
+        </>
+      ) : (
+        <InfoRow label="Max supply">
+          {!s ? (
+            "—"
+          ) : s.maxKind === "onchain" ? (
+            amount(s.max)
+          ) : s.maxKind === "uncapped" ? (
+            <span className="text-muted-foreground">No cap (inflationary)</span>
+          ) : (
+            <span className="text-muted-foreground">Not set on-chain</span>
+          )}
+        </InfoRow>
+      )}
       <InfoRow label="Circulating market cap">
         {mcap === null ? "—" : formatUsd(mcap)}
       </InfoRow>

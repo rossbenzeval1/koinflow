@@ -19,6 +19,7 @@ import type {
   TokenSupply,
   Trade,
 } from '@/lib/dex'
+import { BURN_ADDRESSES } from '@/data/burnt-supply'
 import { NON_CIRCULATING } from '@/data/non-circulating'
 
 const KOINDX_API = 'https://api.koindx.com'
@@ -393,13 +394,12 @@ export const getPoolTrades = createServerFn({ method: 'GET' })
   })
 
 /**
- * Rolling-window stats are computed for every pool with real liquidity. Dust
- * pools are skipped since a single swap swings their price wildly. The scan is
+ * Rolling-window stats are computed for every pool that has ever traded, so
+ * Top movers and the Markets table cover the whole market. The scan is
  * bounded by a deadline so a slow node never stalls the Markets page; reads
  * still running carry on warming the history cache, and the pools they cover
  * are filled in by the next refresh.
  */
-const STATS_MIN_TVL = 1
 const STATS_CONCURRENCY = 16
 const STATS_DEADLINE = 8_000
 const STATS_TTL = 60_000
@@ -421,7 +421,7 @@ async function loadStats(): Promise<StatsSnapshot> {
   const market = await cachedMarket()
   // Busiest first, so the pools most likely to have traded load first.
   const candidates = market.pools
-    .filter((p) => p.txCount > 0 && p.tvlUsd >= STATS_MIN_TVL)
+    .filter((p) => p.txCount > 0)
     .sort((a, b) => b.txCount - a.txCount)
   const out: PoolStats[] = []
   let next = 0
@@ -499,8 +499,12 @@ async function loadTokenSupply(token: Token): Promise<TokenSupply> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), 8_000)
   try {
+    const burn = BURN_ADDRESSES[token.address]
     const holders = [
       { address: token.address, label: 'Token contract' },
+      ...(burn && isAddress(burn) && burn !== token.address
+        ? [{ address: burn, label: 'Burn address' }]
+        : []),
       ...(NON_CIRCULATING[token.address] ?? []).filter(
         (w) => isAddress(w.address) && w.address !== token.address,
       ),
@@ -541,6 +545,13 @@ async function loadTokenSupply(token: Token): Promise<TokenSupply> {
         : max !== null
           ? 'onchain'
           : 'none',
+      burnt: burn
+        ? {
+            address: burn,
+            amount:
+              balances[holders.findIndex((h) => h.address === burn)] ?? null,
+          }
+        : null,
       excluded,
     }
   } finally {

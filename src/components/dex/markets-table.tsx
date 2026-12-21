@@ -418,6 +418,7 @@ export function MarketsTable({
         <table className="w-full min-w-[1120px] text-sm">
           <thead className="text-left text-xs text-muted-foreground">
             <tr className="border-b">
+              <th className="py-3 pl-4 pr-1 text-right font-medium">#</th>
               <th className="px-2 py-3 font-medium">
                 <span className="sr-only">Watchlist</span>
               </th>
@@ -453,9 +454,10 @@ export function MarketsTable({
             </tr>
           </thead>
           <tbody>
-            {rows.slice(0, limit).map((p) => (
+            {rows.slice(0, limit).map((p, i) => (
               <MarketRow
                 key={p.id}
+                rank={i + 1}
                 pool={p}
                 market={market}
                 dir={dirs[p.id]}
@@ -469,7 +471,7 @@ export function MarketsTable({
             {rows.length === 0 && (
               <tr>
                 <td
-                  colSpan={12}
+                  colSpan={13}
                   className="px-4 py-10 text-center text-muted-foreground"
                 >
                   {watchOnly && !watchlist.ready
@@ -583,6 +585,7 @@ function SortHeader({
 }
 
 function MarketRow({
+  rank,
   pool: p,
   market,
   dir,
@@ -590,6 +593,7 @@ function MarketRow({
   window,
   onOpen,
 }: {
+  rank: number
   pool: Pool
   market: Market
   dir: 1 | -1 | undefined
@@ -613,6 +617,9 @@ function MarketRow({
       onClick={onOpen}
       className="cursor-pointer border-b transition-colors last:border-0 hover:bg-secondary/50 motion-reduce:transition-none"
     >
+      <td className="num py-3 pl-4 pr-1 text-right text-xs text-muted-foreground">
+        {rank}
+      </td>
       <td className="px-2 py-3">
         <FavoriteButton pool={p.id} label={`${base.symbol}/${quote.symbol}`} />
       </td>

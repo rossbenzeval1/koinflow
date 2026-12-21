@@ -35,6 +35,7 @@ from a Koinos wallet. It ships in small, self-contained milestones.
 ## 6. On-chain swaps (partial)
 
 - ✅ Approve + `swap_tokens_in` against the KoinDX router with slippage-protected minimum output, signed in Kondor, tracked until it lands in a block.
+- ✅ 0.25% KoinFlow fee on every swap, paid in KOIN to the fee wallet in the same transaction (`src/lib/platform-fee.ts`), shown in the swap panel.
 - ⏳ Multi-hop routing through KOIN for pairs without a direct pool. Needs a real-wallet test pass.
 
 ## 7. Liquidity management
